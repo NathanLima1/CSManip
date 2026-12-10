@@ -5,7 +5,7 @@ def onr(self, focus):
     """
     Optimized normal ratio
     """
-    treatment = DataProcessing()
+    treatment = DataProcessing(engine=getattr(self, "engine", "pandas"))
     data = treatment.load_data_file('Common data')
     days, coef_a, coef_b, coef_c = self.generate_correlation_coefficients(focus)
 

@@ -1,5 +1,41 @@
 import csv
-import os
+import importlib
+from pathlib import Path
+import pandas as pd
+
+SUPPORTED_ENGINES = ("pandas", "polars")
+
+
+def validate_engine(engine: str | None = "pandas") -> str:
+    """Validate the tabular processing engine and verify optional polars availability."""
+    if engine is None:
+        return "pandas"
+    if not isinstance(engine, str):
+        raise ValueError(f"Invalid engine {engine!r}. Choose 'pandas' or 'polars'.")
+
+    normalized = engine.strip().lower()
+    if normalized not in SUPPORTED_ENGINES:
+        raise ValueError(
+            f"Unsupported engine '{engine}'. Choose 'pandas' or 'polars'."
+        )
+
+    if normalized == "polars":
+        try:
+            importlib.import_module("polars")
+        except ImportError as exc:
+            raise ImportError(
+                "Engine 'polars' was selected, but 'polars' is not installed. "
+                "Install the optional dependency with: pip install csmanip[polars]"
+            ) from exc
+
+    return normalized
+
+
+def _get_polars():
+    """Import polars lazily only when the polars engine is active."""
+    validate_engine("polars")
+    return importlib.import_module("polars")
+
 
 class DataProcessing:
     global target
@@ -9,17 +45,18 @@ class DataProcessing:
     global download_path
     target = neighborA = neighborB = neighborC = download_path = ''
 
-    def __init__(self):
+    def __init__(self, engine: str = "pandas"):
+        self.engine = validate_engine(engine)
         self.target = target
         self.neighborA = neighborA
         self.neighborB = neighborB
         self.neighborC = neighborC
         self.download_path = download_path
 
-    def find_columns(self, header_line:str, sample_line:str) -> int:
+    def find_columns(self, header_line: str, sample_line: str) -> tuple[int, int, int]:
         # procura_colunas
         """
-        Find the columns of preciptation, tmax and tmin
+        Find the columns of precipitation, tmax and tmin
         """
         print("Entrou dataP find_columns")
         station = (str(sample_line).split(' '))[2]
@@ -36,6 +73,237 @@ class DataProcessing:
 
         return col_prec, col_tmax, col_tmin
 
+    def _read_and_clean_station(self, path: str):
+        """Read a raw INMET/CSManip CSV and return cleaned columns using the active engine."""
+        invalid_tokens = ["", "null", "nan", "none"]
+        clean_cols = ["year", "month", "day", "prec", "tmax", "tmin"]
+
+        if self.engine == "polars":
+            pl = _get_polars()
+            df = pl.read_csv(
+                path,
+                separator=";",
+                skip_rows=10,
+                has_header=True,
+                columns=[0, 1, 2, 3],
+                infer_schema_length=0,
+                null_values=[],
+                raise_if_empty=False,
+                truncate_ragged_lines=True,
+            )
+            if df.is_empty():
+                return pl.DataFrame(
+                    schema={
+                        "year": pl.Int64,
+                        "month": pl.Int64,
+                        "day": pl.Int64,
+                        "prec": pl.Utf8,
+                        "tmax": pl.Utf8,
+                        "tmin": pl.Utf8,
+                    }
+                )
+            df = df.rename(dict(zip(df.columns, ["date", "prec", "tmax", "tmin"])))
+            df = (
+                df.with_columns([
+                    pl.col(c).str.strip_chars()
+                    for c in ("date", "prec", "tmax", "tmin")
+                ])
+                .filter(
+                    (pl.col("date") != "")
+                    & (~pl.col("prec").str.to_lowercase().is_in(invalid_tokens))
+                    & (~pl.col("tmax").str.to_lowercase().is_in(invalid_tokens))
+                    & (~pl.col("tmin").str.to_lowercase().is_in(invalid_tokens))
+                )
+            )
+            if df.is_empty():
+                return pl.DataFrame(
+                    schema={
+                        "year": pl.Int64,
+                        "month": pl.Int64,
+                        "day": pl.Int64,
+                        "prec": pl.Utf8,
+                        "tmax": pl.Utf8,
+                        "tmin": pl.Utf8,
+                    }
+                )
+            return (
+                df.with_columns(pl.col("date").str.split_exact("-", 2).alias("_parts"))
+                .with_columns(
+                    pl.col("_parts").struct.field("field_0").cast(pl.Int64).alias("year"),
+                    pl.col("_parts").struct.field("field_1").cast(pl.Int64).alias("month"),
+                    pl.col("_parts").struct.field("field_2").cast(pl.Int64).alias("day"),
+                    pl.col("prec").str.replace_all(",", ".", literal=True),
+                    pl.col("tmax").str.replace_all(",", ".", literal=True),
+                    pl.col("tmin").str.replace_all(",", ".", literal=True),
+                )
+                .select(clean_cols)
+            )
+
+        try:
+            df = pd.read_csv(
+                path,
+                sep=";",
+                skiprows=10,
+                usecols=[0, 1, 2, 3],
+                names=["date", "prec", "tmax", "tmin"],
+                header=0,
+                dtype=str,
+                keep_default_na=False,
+                skip_blank_lines=True,
+            )
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame(columns=clean_cols)
+
+        if df.empty:
+            return pd.DataFrame(columns=clean_cols)
+
+        for col in ("date", "prec", "tmax", "tmin"):
+            df[col] = df[col].str.strip()
+
+        mask = (
+            (df["date"] != "")
+            & (~df["prec"].str.lower().isin(invalid_tokens))
+            & (~df["tmax"].str.lower().isin(invalid_tokens))
+            & (~df["tmin"].str.lower().isin(invalid_tokens))
+        )
+        df = df.loc[mask].copy()
+        if df.empty:
+            return pd.DataFrame(columns=clean_cols)
+
+        parts = df["date"].str.split("-", n=2, expand=True)
+        df["year"] = parts[0].astype(int)
+        df["month"] = parts[1].astype(int)
+        df["day"] = parts[2].astype(int)
+        for col in ("prec", "tmax", "tmin"):
+            df[col] = df[col].str.replace(",", ".", regex=False)
+
+        return df[clean_cols].reset_index(drop=True)
+
+    def _iter_df_rows(self, df):
+        """Yield row tuples from either a pandas or polars DataFrame."""
+        if self.engine == "polars":
+            return df.iter_rows()
+        return df.itertuples(index=False, name=None)
+
+    def _write_clean_file(self, df, output_path: str) -> int:
+        """Write cleaned station rows to a `*_clean.txt` file and return row count."""
+        count = 0
+        with open(output_path, "w") as out_f:
+            for row in self._iter_df_rows(df):
+                formatted = ",".join(f"'{cell}'" for cell in row)
+                out_f.write(f"{formatted}\n")
+                count += 1
+        return count
+
+    def _read_clean_df(self, path: str):
+        """Load a `*_clean.txt` file into a typed pandas or polars DataFrame."""
+        cols = ["year", "month", "day", "prec", "tmax", "tmin"]
+        if self.engine == "polars":
+            pl = _get_polars()
+            df = pl.read_csv(
+                path,
+                separator=",",
+                has_header=False,
+                infer_schema_length=0,
+                null_values=[],
+                raise_if_empty=False,
+            )
+            if df.is_empty():
+                return pl.DataFrame(
+                    schema={
+                        "year": pl.Int64,
+                        "month": pl.Int64,
+                        "day": pl.Int64,
+                        "prec": pl.Utf8,
+                        "tmax": pl.Utf8,
+                        "tmin": pl.Utf8,
+                    }
+                )
+            df = df.rename(dict(zip(df.columns, cols)))
+            return df.with_columns([
+                pl.col("year").str.strip_chars().str.replace_all("'", "", literal=True).str.replace_all(" ", "", literal=True).cast(pl.Int64),
+                pl.col("month").str.strip_chars().str.replace_all("'", "", literal=True).str.replace_all(" ", "", literal=True).cast(pl.Int64),
+                pl.col("day").str.strip_chars().str.replace_all("'", "", literal=True).str.replace_all(" ", "", literal=True).cast(pl.Int64),
+                pl.col("prec").str.strip_chars().str.replace_all("'", "", literal=True).str.replace_all(" ", "", literal=True),
+                pl.col("tmax").str.strip_chars().str.replace_all("'", "", literal=True).str.replace_all(" ", "", literal=True),
+                pl.col("tmin").str.strip_chars().str.replace_all("'", "", literal=True).str.replace_all(" ", "", literal=True),
+            ])
+
+        try:
+            df = pd.read_csv(path, sep=",", header=None, names=cols, dtype=str, keep_default_na=False)
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame(columns=cols)
+        if df.empty:
+            return pd.DataFrame(columns=cols)
+
+        for col in cols:
+            df[col] = df[col].str.strip().str.replace("'", "", regex=False).str.replace(" ", "", regex=False)
+        for col in ("year", "month", "day"):
+            df[col] = df[col].astype(int)
+        return df
+
+    def _join_and_write_common(
+        self,
+        dfs: list,
+        counts: list[int],
+        common_out_path: str,
+        buff_out_path: str,
+        quoted: bool = True,
+    ) -> None:
+        """Inner-join the 4 station DataFrames on (year, month, day) and write output files."""
+        t1, t2, t3, t4 = counts
+        suffixes = ("t", "a", "b", "c")
+        join_keys = ["year", "month", "day"]
+
+        if self.engine == "polars":
+            pl = _get_polars()
+            if any(df.is_empty() for df in dfs):
+                common_count = 0
+                joined_rows = []
+            else:
+                start_year = max(int(df["year"][0]) for df in dfs)
+                prepared = [
+                    df.filter(pl.col("year") >= start_year).rename({
+                        "prec": f"prec_{s}",
+                        "tmax": f"tmax_{s}",
+                        "tmin": f"tmin_{s}",
+                    })
+                    for df, s in zip(dfs, suffixes)
+                ]
+                merged = prepared[0]
+                for nxt in prepared[1:]:
+                    merged = merged.join(nxt, on=join_keys, how="inner", maintain_order="left")
+                common_count = merged.height
+                joined_rows = merged.iter_rows()
+        else:
+            if any(df.empty for df in dfs):
+                common_count = 0
+                joined_rows = []
+            else:
+                start_year = max(int(df["year"].iloc[0]) for df in dfs)
+                prepared = [
+                    df.loc[df["year"] >= start_year].rename(
+                        columns={"prec": f"prec_{s}", "tmax": f"tmax_{s}", "tmin": f"tmin_{s}"}
+                    )
+                    for df, s in zip(dfs, suffixes)
+                ]
+                merged = prepared[0]
+                for nxt in prepared[1:]:
+                    merged = merged.merge(nxt, on=join_keys, how="inner", sort=False)
+                common_count = len(merged)
+                joined_rows = merged.itertuples(index=False, name=None)
+
+        with open(common_out_path, "w") as f_out:
+            for row in joined_rows:
+                if quoted:
+                    line = ";".join(f"'{cell}'" for cell in row)
+                else:
+                    line = ";".join(map(str, row))
+                f_out.write(f"{line};\n")
+
+        with open(buff_out_path, "w") as f_buff:
+            f_buff.write(f"{common_count} {t1} {t2} {t3} {t4}")
+
     def get_processed_data(self) -> None:
         # get_data_trada
         """
@@ -47,274 +315,180 @@ class DataProcessing:
             f"{self.download_path}/target_clean.txt",
             f"{self.download_path}/neighborA_clean.txt",
             f"{self.download_path}/neighborB_clean.txt",
-            f"{self.download_path}/neighborC_clean.txt"
+            f"{self.download_path}/neighborC_clean.txt",
         ]
 
         with open("end.txt", "w") as f:
             f.write(
-                "\n".join(output_files + [
-                    f"{self.download_path}/common_data.csv",
-                    f"{self.download_path}/buff.txt",
-                    f"{self.download_path}/Coordinates.txt"
-                ])
+                "\n".join(
+                    output_files
+                    + [
+                        f"{self.download_path}/common_data.csv",
+                        f"{self.download_path}/buff.txt",
+                        f"{self.download_path}/Coordinates.txt",
+                    ]
+                )
             )
 
-        counter = 0
-        common_target = common_neighborA = common_neighborB = common_neighborC = []
-    
-        for path in files:
-            temp_data = []
-
+        cleaned_dfs = []
+        counts = []
+        for path, out_path in zip(files, output_files):
             with open(path) as f:
-                reader = csv.reader(f, delimiter=';')
-                for line in reader:
-                    temp_data.append(line)
-            
-            del temp_data[10][-1]
+                header_lines = [next(f, "") for _ in range(11)]
+            if len(header_lines) >= 11:
+                self.find_columns(header_lines[10].strip().split(";"), header_lines[1].strip().split(";"))
 
-            col_prec, col_tmax, col_tmin = self.find_columns(temp_data[10], temp_data[1])
-
-            del temp_data[-1]      # remove last empty row
-            del temp_data[:11]     # remove header rows
-
-            selected_columns = [1, 2, 3]
-            buffer = []
-
-            for i in range(len(temp_data)):  # percorre cada linha da tabela
-                buffer2 = []
-                buffer2.append(temp_data[i][0])
-                for j in selected_columns:
-                    buffer2.append(temp_data[i][j])
-
-                buffer.append(buffer2)
-
-            cleaned = []
-            for row in buffer:
-                if all(cell not in ['null', ''] for cell in row[1:4]):
-                    cleaned.append(row)
-
-            for row in cleaned:
-                date_parts = row[0].split('-')
-                row.insert(0, int(date_parts[0]))
-                row.insert(1, int(date_parts[1]))
-                row.insert(2, int(date_parts[2]))
-                del row[3]
-
-            with open(output_files[counter], 'w') as out_f:
-                formatted_data = []
-                for row in cleaned:
-                    formatted_row = [str(cell).replace(',', '.') for cell in row]
-                    formatted_data.append(formatted_row)
-
-                    line = str(formatted_row).replace(' ', '').strip('[]')
-                    if counter == 0:
-                        common_target.append(line)
-                    elif counter == 1:
-                        common_neighborA.append(line)
-                    elif counter == 2:
-                        common_neighborB.append(line)
-                    else:
-                        common_neighborC.append(line)
-
-                    out_f.write(f"{line}\n")
-
-            counter += 1
+            df = self._read_and_clean_station(path)
+            count = self._write_clean_file(df, out_path)
+            cleaned_dfs.append(df)
+            counts.append(count)
 
         self.get_coordinates()
-        self.common_data_2()
+        self._join_and_write_common(
+            cleaned_dfs,
+            counts,
+            f"{self.download_path}/common_data.csv",
+            f"{self.download_path}/buff.txt",
+            quoted=True,
+        )
 
     def common_data(self) -> None:
         # dadosc
-        city1, t1 = self.prepare_common_data(f"{self.download_path}/target_clean.txt")
-        city2, t2 = self.prepare_common_data(f"{self.download_path}/neighborA_clean.txt")
-        city3, t3 = self.prepare_common_data(f"{self.download_path}/neighborB_clean.txt")
-        city4, t4 = self.prepare_common_data(f"{self.download_path}/neighborC_clean.txt")
+        clean_paths = [
+            f"{self.download_path}/target_clean.txt",
+            f"{self.download_path}/neighborA_clean.txt",
+            f"{self.download_path}/neighborB_clean.txt",
+            f"{self.download_path}/neighborC_clean.txt",
+        ]
+        dfs = [self._read_clean_df(p) for p in clean_paths]
+        counts = [self._row_count(df) for df in dfs]
+        self._join_and_write_common(
+            dfs,
+            counts,
+            f"{self.download_path}/common_data.txt",
+            f"{self.download_path}/buff.txt",
+            quoted=False,
+        )
 
-        start_year = max(city1[0][0], city2[0][0], city3[0][0], city4[0][0])
-        min_length = min(len(city1), len(city2), len(city3), len(city4))
-
-        # Find indexes for start_year
-        for i in range(len(city1)):
-            if start_year == city1[i][0]:
-                idx1 = i
-                break
-        for i in range(len(city2)):
-            if start_year == city2[i][0]:
-                idx2 = i
-                break
-        for i in range(len(city3)):
-            if start_year == city3[i][0]:
-                idx3 = i
-                break
-        for i in range(len(city4)):
-            if start_year == city4[i][0]:
-                idx4 = i
-                break
-
-        final_data = []
-        with open(f"{self.download_path}/common_data.txt", 'w') as f_out, open(f"{self.download_path}/buff.txt", 'w') as buff_out:
-            total = 0
-            for i in range(min_length):
-                y1, m1, d1 = map(int, city1[idx1 + i][:3])
-                for j in range(min_length):
-                    y2, m2, d2 = map(int, city2[idx2 + j][:3])
-                    if (y1, m1, d1) == (y2, m2, d2):
-                        for k in range(min_length):
-                            y3, m3, d3 = map(int, city3[idx3 + k][:3])
-                            if (y2, m2, d2) == (y3, m3, d3):
-                                for z in range(min_length):
-                                    y4, m4, d4 = map(int, city4[idx4 + z][:3])
-                                    if (y3, m3, d3) == (y4, m4, d4):
-                                        row = [
-                                            y1, m1, d1,
-                                            *city1[idx1 + i][3:6],
-                                            *city2[idx2 + j][3:6],
-                                            *city3[idx3 + k][3:6],
-                                            *city4[idx4 + z][3:6]
-                                        ]
-                                        final_data.append(row)
-
-                                        csv_line = ";".join(map(str, row)) + ";\n"
-                                        f_out.write(csv_line)
-                                        total += 1
-                                        break
-                                break
-                        break
-
-            buff_out.write(f"{total} {t1} {t2} {t3} {t4}")
-
-    def common_data_2(self):
+    def common_data_2(self) -> None:
         # dadosc2
-        target, t1 = self.prepare_common_data(str(self.download_path) + "/target_clean.txt")
-        neighA, t2 = self.prepare_common_data(str(self.download_path) + "/neighborA_clean.txt")
-        neighB, t3 = self.prepare_common_data(str(self.download_path) + "/neighborB_clean.txt")
-        neighC, t4 = self.prepare_common_data(str(self.download_path) + "/neighborC_clean.txt")
-        start = max(target[0][0], neighA[0][0], neighB[0][0], neighC[0][0])
+        clean_paths = [
+            f"{self.download_path}/target_clean.txt",
+            f"{self.download_path}/neighborA_clean.txt",
+            f"{self.download_path}/neighborB_clean.txt",
+            f"{self.download_path}/neighborC_clean.txt",
+        ]
+        dfs = [self._read_clean_df(p) for p in clean_paths]
+        counts = [self._row_count(df) for df in dfs]
+        self._join_and_write_common(
+            dfs,
+            counts,
+            f"{self.download_path}/common_data.csv",
+            f"{self.download_path}/buff.txt",
+            quoted=True,
+        )
 
-        idx1 = idx2 = idx3 = idx4 = 0
-        for i in range(len(target)):
-            if int(start) == int(target[i][0]):
-                idx1 = i
-                break
-        for i in range(len(neighA)):
-            if int(start) == int(neighA[i][0]):
-                idx2 = i
-                break
-        for i in range(len(neighB)):
-            if int(start) == int(neighB[i][0]):
-                idx3 = i
-                break
-        for i in range(len(neighC)):
-            if int(start) == int(neighC[i][0]):
-                idx4 = i
-                break
+    def _row_count(self, df) -> int:
+        if self.engine == "polars":
+            return df.height
+        return len(df)
 
-        file_out = open(str(self.download_path) + '/common_data.csv', 'w')
-        file_buff = open(str(self.download_path) + '/buff.txt', 'w')
-        common_count = 0
+    def _read_delimited_strings(
+        self, file_path: str, sep: str, drop_trailing_empty: bool = False
+    ) -> list[list[str]]:
+        """Read a cleaned CSV/TXT file into a list of string rows using the active engine."""
+        if self.engine == "polars":
+            pl = _get_polars()
+            df = pl.read_csv(
+                file_path,
+                separator=sep,
+                has_header=False,
+                infer_schema_length=0,
+                null_values=[],
+                raise_if_empty=False,
+            )
+            if df.is_empty():
+                return []
+            if drop_trailing_empty and df.width > 1:
+                last_col = df.columns[-1]
+                if df.select(pl.col(last_col).str.strip_chars() == "").to_series().all():
+                    df = df.select(df.columns[:-1])
+            df = df.select([
+                pl.col(c)
+                .str.strip_chars()
+                .str.replace_all("'", "", literal=True)
+                .str.replace_all(" ", "", literal=True)
+                for c in df.columns
+            ])
+            return [list(row) for row in df.iter_rows()]
 
-        for i in range(idx1, len(target)):
-            try:
-                year1, month1, day1 = target[i][0], target[i][1], target[i][2]
-                for j in range(idx2, len(neighA)):
-                    year2, month2, day2 = neighA[j][0], neighA[j][1], neighA[j][2]
-                    if (year1 == year2) and (month1 == month2) and (day1 == day2):
-                        for k in range(idx3, len(neighB)):
-                            year3, month3, day3 = neighB[k][0], neighB[k][1], neighB[k][2]
-                            if (year2 == year3) and (month2 == month3) and (day2 == day3):
-                                for l in range(idx4, len(neighC)):
-                                    year4, month4, day4 = neighC[l][0], neighC[l][1], neighC[l][2]
-                                    if (year3 == year4) and (month3 == month4) and (day3 == day4):
-                                        t_target = str(target[i]).strip('[]').replace(' ', '')
+        try:
+            df = pd.read_csv(
+                file_path,
+                sep=sep,
+                header=None,
+                dtype=str,
+                keep_default_na=False,
+            )
+        except pd.errors.EmptyDataError:
+            return []
 
-                                        del neighA[j][:3]
-                                        t_neighA = str(neighA[j]).strip('[]').replace(' ', '')
+        if df.empty:
+            return []
 
-                                        del neighB[k][:3]
-                                        t_neighB = str(neighB[k]).strip('[]').replace(' ', '')
+        if drop_trailing_empty and df.shape[1] > 1:
+            if (df.iloc[:, -1].str.strip() == "").all():
+                df = df.iloc[:, :-1]
 
-                                        del neighC[l][:3]
-                                        t_neighC = str(neighC[l]).strip('[]').replace(' ', '')
+        for col in df.columns:
+            df[col] = (
+                df[col]
+                .str.strip()
+                .str.replace("'", "", regex=False)
+                .str.replace(" ", "", regex=False)
+            )
+        return df.values.tolist()
 
-                                        text = t_target + ',' + t_neighA + ',' + t_neighB + ',' + t_neighC
-                                        text = text.replace(',', ';')
-
-                                        file_out.write(text + ';\n')
-                                        common_count += 1
-            except IndexError:
-                pass
-
-        file_buff.write(f"{common_count} {t1} {t2} {t3} {t4}")
-        file_out.close()
-        file_buff.close()
+    def load_clean_file(self, file_path: str) -> list[list[str]]:
+        """Load a `*_clean.txt` file directly by path using the active engine."""
+        return self._read_delimited_strings(file_path, sep=",", drop_trailing_empty=False)
 
     def prepare_common_data(self, dir):
-        #prepara_dadosc
+        # prepara_dadosc
         """
         Prepares the data in common for later use
         """
-        file = open(dir)
-        prepared_data = []
-
-        for i in file:
-            i = i.strip()
-            i = i.replace("'",'')
-            i = i.replace(" ",'')
-            i = i.split(',')  
-            prepared_data.append(i)
-
-        file.close()
+        prepared_data = self._read_delimited_strings(dir, sep=",", drop_trailing_empty=False)
         return prepared_data, len(prepared_data)
-    
+
     def load_data_file(self, option: str) -> list:
         """
-        Receives a string with the city selected, 
+        Receives a string with the city selected,
         open the file of the selected city and returns a list with the data
         """
         # nova retorna_arq
         print("Entrou dataP load_data_file")
-        arq = open('end.txt') 
-        a = arq.readlines()
-        arq.close()
-        if option == 'Target city':
-            di = a[0].replace("\n", '')
-        elif option == 'Neighbor A':
-            di = a[1].replace("\n", '')
-        elif option == 'Neighbor B':
-            di = a[2].replace("\n", '')
-        elif option == 'Neighbor C':
-            di = a[3].replace("\n", '')
-        elif option == 'Common data':
-            di = a[4].replace("\n", '')
-            
-        
-        lista = list()
-        
-        arq = open(di)
-        
-        for i in arq:
-            
-            i = i.replace('\n', '')
-            i = i.strip()
-            i = i.replace("'",'')
-            i = i.replace(" ",'')
-            
-            if option == 'Common data':
-                i = i.split(';')
-                del i[len(i)-1]
-                
-            else:
-                i = i.split(',')  
-            lista.append(i)
-        arq.close()
-        
-        return lista
+        with open('end.txt') as arq:
+            paths = [line.strip() for line in arq]
+
+        option_map = {
+            'Target city': 0,
+            'Neighbor A': 1,
+            'Neighbor B': 2,
+            'Neighbor C': 3,
+            'Common data': 4,
+        }
+        if option not in option_map:
+            raise ValueError(f"Invalid option: '{option}'")
+
+        di = paths[option_map[option]]
+        if option == 'Common data':
+            return self._read_delimited_strings(di, sep=";", drop_trailing_empty=True)
+        return self._read_delimited_strings(di, sep=",", drop_trailing_empty=False)
 
     def get_year_range(self, option: str):
         # get_range
         print("Entrou dataP get_year_range")
-        is_common_data = False
-
         with open('end.txt') as file:
             paths = [line.strip() for line in file]
 
@@ -323,7 +497,7 @@ class DataProcessing:
             'Neighbor A': 1,
             'Neighbor B': 2,
             'Neighbor C': 3,
-            'Common data': 4
+            'Common data': 4,
         }
 
         index = options.get(option)
@@ -331,26 +505,58 @@ class DataProcessing:
             raise ValueError(f"Invalid option or index out of range: '{option}'")
 
         selected_path = paths[index]
+        sep = ";" if option == 'Common data' else ","
 
-        if option == 'Common data':
-            is_common_data = True
-
-        years = []
-
-        with open(selected_path) as data_file:
-            for line in data_file:
-                line = line.strip().replace("'", "").replace(" ", "")
-                if is_common_data:
-                    items = line.split(';')
-                    if items and items[-1] == '':
-                        items.pop()
-                else:
-                    items = line.split(',')
-                years.append(int(items[0]))
+        if self.engine == "polars":
+            pl = _get_polars()
+            df = pl.read_csv(
+                selected_path,
+                separator=sep,
+                has_header=False,
+                columns=[0],
+                infer_schema_length=0,
+                null_values=[],
+                raise_if_empty=False,
+            )
+            if df.is_empty():
+                return []
+            col0 = df.columns[0]
+            years = (
+                df.select(
+                    pl.col(col0)
+                    .str.strip_chars()
+                    .str.replace_all("'", "", literal=True)
+                    .str.replace_all(" ", "", literal=True)
+                    .cast(pl.Int64)
+                )
+                .to_series()
+                .to_list()
+            )
+        else:
+            try:
+                df = pd.read_csv(
+                    selected_path,
+                    sep=sep,
+                    header=None,
+                    usecols=[0],
+                    dtype=str,
+                    keep_default_na=False,
+                )
+            except pd.errors.EmptyDataError:
+                return []
+            if df.empty:
+                return []
+            years = (
+                df.iloc[:, 0]
+                .str.strip()
+                .str.replace("'", "", regex=False)
+                .str.replace(" ", "", regex=False)
+                .astype(int)
+                .tolist()
+            )
 
         unique_years = []
         last_value = None
-
         for year in years:
             if year != last_value:
                 unique_years.append(year)
@@ -358,7 +564,7 @@ class DataProcessing:
 
         return unique_years
 
-    def get_quantities(self) -> int:
+    def get_quantities(self) -> tuple[int, int, int, int, int]:
         # get_qtd
         with open('end.txt') as file:
             paths = [line.strip() for line in file]
@@ -385,32 +591,30 @@ class DataProcessing:
         Function that receives a matrix of data and normalize this data
         """
         # normalizar dados
-        max_min = []
-        temp_values = []
-        num_columns = len(matrix[0])
+        if not matrix:
+            return []
 
-        for col in range(num_columns):
-            temp_values.clear()
-            for row in matrix:
-                temp_values.append(row[col])
-            max_min.append(max(temp_values))
-            max_min.append(min(temp_values))
+        num_columns = min(len(matrix[0]), 19)
+        if num_columns == 0:
+            return [[] for _ in matrix]
 
-        normalized_data = []
+        numeric_rows = [[float(row[col]) for col in range(num_columns)] for row in matrix]
 
-        for row in matrix:
-            normalized_row = []
-            index = 0
-            for col in range(num_columns):
-                if index <= 36:
-                    max_value = max_min[index]
-                    min_value = max_min[index + 1]
-                    normalized = ((float(row[col]) - float(min_value)) / (float(max_value) - float(min_value))) * 0.6 + 0.2
-                    normalized_row.append(normalized)
-                    index += 2
-            normalized_data.append(normalized_row)
+        if self.engine == "polars":
+            pl = _get_polars()
+            schema = [f"c{i}" for i in range(num_columns)]
+            df = pl.DataFrame(numeric_rows, orient="row", schema=schema)
+            norm_df = df.select([
+                (((pl.col(c) - pl.col(c).min()) / (pl.col(c).max() - pl.col(c).min())) * 0.6 + 0.2).alias(c)
+                for c in schema
+            ])
+            return [list(row) for row in norm_df.iter_rows()]
 
-        return normalized_data
+        df = pd.DataFrame(numeric_rows)
+        col_min = df.min(axis=0)
+        col_max = df.max(axis=0)
+        norm_df = ((df - col_min) / (col_max - col_min)) * 0.6 + 0.2
+        return norm_df.values.tolist()
 
     def get_coordinates(self) -> None:
         """
@@ -459,7 +663,7 @@ class DataProcessing:
             lines = file.readlines()
         path = lines[6].strip()
         return path
-    
+
     def get_city_names(self):
         with open("Coordinates.txt", 'r') as file:
             lines = file.readlines()
@@ -472,7 +676,7 @@ class DataProcessing:
 
     def get_file_path(self, option: str) -> str:
         """
-        Receives a string with the option of choice and returns the path 
+        Receives a string with the option of choice and returns the path
         for the file of the selected city
         """
         # retorna_end

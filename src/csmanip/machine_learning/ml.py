@@ -8,7 +8,7 @@ parameter selection, data preview, and result visualization.
 from .ml_view import View
 from .utils import *
 from .ml_helpers import *
-from ..data_processing.data_processing import DataProcessing
+from ..data_processing.data_processing import DataProcessing, validate_engine
 import optuna
 import threading
 import json
@@ -19,7 +19,8 @@ from ..utils.indicator import get_indicator_code
 from ..training.training import Training
 
 class Ml:
-    def __init__(self):
+    def __init__(self, engine: str = "pandas"):
+        self.engine = validate_engine(engine)
         self.list_ml = ['Decision Trees',
                         'Bagged Trees',
                         'Neural network',
@@ -68,7 +69,7 @@ class Ml:
                        pred_max, min_abs_error, exact_min, pred_min, y_exact, y_pred, x_axis)
 
     def get_end(self, city):
-        treatment = DataProcessing()
+        treatment = DataProcessing(engine=self.engine)
         return treatment.get_file_path(city)
 
     def generate_preview_dt(self):
@@ -444,7 +445,7 @@ class Ml:
         Treina o modelo com os melhores parâmetros encontrados
         """
         city_path, indicator, split_percentage, n_tests, save_model = common_params
-        trainer = Training()
+        trainer = Training(engine=self.engine)
 
         try:
             if model_name == 'Decision Trees':
@@ -579,7 +580,7 @@ class Ml:
         
         ccp_alpha = trial.suggest_float('ccp_alpha', 1e-5, 0.005, log=True)
 
-        prev = Training()
+        prev = Training(engine=self.engine)
         score, *_ = prev.decision_tree(
             city_path, indicator, split_percentage, criterion, splitter, max_depth,
             min_samples_leaf, max_features, 
@@ -609,7 +610,7 @@ class Ml:
         min_impurity_decrease = trial.suggest_float('min_impurity_decrease', 0.0, 0.01)
         ccp_alpha = trial.suggest_float('ccp_alpha', 1e-5, 0.005, log=True)
         
-        prev = Training()
+        prev = Training(engine=self.engine)
         score, *_ = prev.bagging_trees(
              city_path, indicator, split_percentage, criterion, 
              splitter='best',
@@ -643,7 +644,7 @@ class Ml:
         if solver == 'sgd':
             momentum = trial.suggest_float('momentum', 0.1, 0.99)
         
-        prev = Training()
+        prev = Training(engine=self.engine)
         score, *_ = prev.neural_network(
              city_path, indicator, split_percentage, n_tests, activation, solver, alpha, batch_size,
              learning_rate, learning_rate_init, power_t=0.5, max_iter=max_iter, shuffle=True, 
@@ -665,7 +666,7 @@ class Ml:
         degree = 3
         gamma = trial.suggest_float('gamma', 1e-4, 1.0, log=True)
         
-        prev = Training()
+        prev = Training(engine=self.engine)
         score, *_ = prev.support_vector_regression(
              city_path, indicator, split_percentage, n_tests, kernel, degree, gamma, 
              coef0=0.0, tol=1e-3, C=c_param, epsilon=epsilon, 
@@ -699,7 +700,7 @@ class Ml:
         
         alpha_gp = trial.suggest_float('alpha_gp', 1e-10, 1e-1, log=True)
 
-        prev = Training()
+        prev = Training(engine=self.engine)
         score, *_ = prev.gaussian_process_regression(
              city_path, indicator, split_percentage, n_tests, kernel_type, 
              len_scale=length_scale, nu=nu, sigma_0=sigma_0, alpha_rq=alpha_rq,
@@ -719,7 +720,7 @@ class Ml:
         algorithm = 'auto'
         leaf_size = 30   
 
-        prev = Training()
+        prev = Training(engine=self.engine)
         score, *_ = prev.KNeighbors(
              city_path, indicator, split_percentage, n_tests, 
              n_neighbors, 

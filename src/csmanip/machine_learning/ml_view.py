@@ -53,7 +53,7 @@ class View():
         plt.show()
 
     def generate_preview_dt(self, master):
-        prev = Training()
+        prev = Training(engine=getattr(master, "engine", "pandas"))
         save_model_flag = master.save_model
 
         # city = master.get_end(master.data_s.get())
@@ -86,7 +86,7 @@ class View():
         )
     
     def generate_preview_bt(self, master):
-        prev = Training()
+        prev = Training(engine=getattr(master, "engine", "pandas"))
         save_model_flag = master.save_model
 
         # city = master.get_end(master.data_s.get())
@@ -120,7 +120,7 @@ class View():
         )
 
     def generate_preview_nn(self, master):
-        prev = Training()
+        prev = Training(engine=getattr(master, "engine", "pandas"))
         save_model_flag = master.save_model
 
         city = master.get_end(master.data_s)
@@ -166,7 +166,7 @@ class View():
         )
 
     def generate_preview_svm(self, master):
-        prev = Training()
+        prev = Training(engine=getattr(master, "engine", "pandas"))
         save_model_flag = master.save_model
 
         city = master.get_end(master.data_s)
@@ -199,7 +199,7 @@ class View():
         )
 
     def generate_preview_kn(self, master):
-        prev = Training()
+        prev = Training(engine=getattr(master, "engine", "pandas"))
         save_model_flag = master.save_model
 
         city = master.get_end(master.data_s)

@@ -14,7 +14,7 @@ import numpy as np
 import threading
 import time
 import sys
-from .data_processing.data_processing import DataProcessing
+from .data_processing.data_processing import DataProcessing, validate_engine
 from .triangulation.triangulation import Triangulation
 from .machine_learning.ml import Ml
 from .training.hiperparam import Hiperparam
@@ -24,9 +24,13 @@ from .data_processing.noaa_download import download_noaa_data
 from .datasets import download_all_datasets
 
 class Headless():
-    def __init__(self):
+    def __init__(self, engine: str = "pandas"):
+        self.engine = validate_engine(engine)
         self.all_city_names = []
         self.city_path_list = []
+
+    def _resolve_engine(self, engine: str | None = None) -> str:
+        return validate_engine(engine) if engine is not None else self.engine
 
     def get_info(self, directory):  # Function that opens the folder with .csv files and returns important data
         print("Entrou Headless get_info")
@@ -78,7 +82,11 @@ class Headless():
             time.sleep(0.5)
         sys.stdout.write('\rDone!            \n')
 
-    def process_selection(self):
+    def process_selection(self, engine: str | None = None):
+        active_engine = self._resolve_engine(engine)
+        if engine is not None:
+            self.engine = active_engine
+
         if (
             self.target_city == ''
             or self.neighbor_a == ''
@@ -119,8 +127,10 @@ class Headless():
                 neighbor_c_path = path
                 break
 
+        stop_event = threading.Event()
+        loading_thread = threading.Thread(target=self.loading_animation, args=(stop_event,))
         try:
-            data_processor = DataProcessing()
+            data_processor = DataProcessing(engine=active_engine)
             data_processor.target = target_path
             data_processor.neighborA = neighbor_a_path
             data_processor.neighborB = neighbor_b_path
@@ -130,19 +140,17 @@ class Headless():
             self.save_location = os.getcwd()
 
             # thread para mostrar que está carregando
-            stop_event = threading.Event()
-            loading_thread = threading.Thread(target=self.loading_animation, args=(stop_event,))
             loading_thread.start()
 
             data_processor.get_processed_data()
 
-            # thread é juntada novamente
-            stop_event.set()
-            loading_thread.join()
-
             print("Sucess! Files selected with sucess!")
-        except:
-            print("Error! Files could not be selected!")
+        except Exception as exc:
+            print(f"Error! Files could not be selected! ({exc})")
+        finally:
+            if loading_thread.is_alive():
+                stop_event.set()
+                loading_thread.join()
 
     def get_col(self, parameter):
         print("Entrou Headless get_col")
@@ -157,9 +165,10 @@ class Headless():
             col = 5
         return y_name, col
     
-    def generate_range(self, city, parameter, begin, end):
+    def generate_range(self, city, parameter, begin, end, engine: str | None = None):
         print("Entrou Headless generate_range")
-        data_p = DataProcessing()
+        active_engine = self._resolve_engine(engine)
+        data_p = DataProcessing(engine=active_engine)
         self.years = data_p.get_year_range(city)
 
         if begin not in self.years or end not in self.years:
@@ -169,14 +178,15 @@ class Headless():
         
         self.first_year = begin
         self.last_year = end
-        self.range_graphs(city, parameter)
+        self.range_graphs(city, parameter, engine=active_engine)
     
-    def common_graphs(self, city: str, parameter: str, begin: int, end: int):
+    def common_graphs(self, city: str, parameter: str, begin: int, end: int, engine: str | None = None):
         print("Entrou Headless common_graphs")
-        data_processor = DataProcessing()
+        active_engine = self._resolve_engine(engine)
+        data_processor = DataProcessing(engine=active_engine)
         analyzed_data = data_processor.load_data_file(city)
 
-        self.generate_range(city, parameter, begin, end)
+        self.generate_range(city, parameter, begin, end, engine=active_engine)
 
         y_label, col_index = self.get_col(parameter)
 
@@ -257,9 +267,9 @@ class Headless():
             plt.tight_layout()
             plt.show()
 
-    def range_graphs(self, city, parameter):
+    def range_graphs(self, city, parameter, engine: str | None = None):
         print("Entrou Headless range_graphs")
-        my_data = DataProcessing()
+        my_data = DataProcessing(engine=self._resolve_engine(engine))
         data_ana = my_data.load_data_file(city)
 
         nome_y, col = self.get_col(parameter)
@@ -342,8 +352,8 @@ class Headless():
             plt.show()
 
     
-    def show_map(self):
-        triang = Triangulation()
+    def show_map(self, engine: str | None = None):
+        triang = Triangulation(engine=self._resolve_engine(engine))
         triang.show_map()
 
     def download_era5_data(self, city, start_date, end_date):
@@ -352,9 +362,9 @@ class Headless():
     def download_noaa_data(self, city, start_date, end_date):
         download_noaa_data(city, start_date, end_date)
 
-    def triangulation(self, method, parameter):
+    def triangulation(self, method, parameter, engine: str | None = None):
         print("Entrou headless triangulation")
-        trian = Triangulation()
+        trian = Triangulation(engine=self._resolve_engine(engine))
 
         if parameter == "Precipitation":
             focus = 1
@@ -453,8 +463,8 @@ class Headless():
                 aux = list()
         return sazonal
 
-    def histograma(self, city, parameter):
-        t = DataProcessing()
+    def histograma(self, city, parameter, engine: str | None = None):
+        t = DataProcessing(engine=self._resolve_engine(engine))
         data = t.load_data_file(city)
         
         if parameter == "Precipitation":
@@ -494,8 +504,8 @@ class Headless():
 
         plt.show()
 
-    def boxplot(self, city, parameter):
-        t = DataProcessing()
+    def boxplot(self, city, parameter, engine: str | None = None):
+        t = DataProcessing(engine=self._resolve_engine(engine))
         data = t.load_data_file(city)
         
         if parameter == "Precipitation":
@@ -529,8 +539,8 @@ class Headless():
     def decision_tree(self, criterion_v="squared_error", splitter="best", maxd_v='10',
                       minsam_s_v=2, minsam_l_v=50, minweifra_l_v='0.0', maxfeat_v="sqrt",
                       maxleaf_n='10', minimp_dec='0.0', ccp_alp_v='0.0', 
-                      por_trei=70, num_tests=5,save_model=False):
-        ml = Ml()
+                      por_trei=70, num_tests=5,save_model=False, engine: str | None = None):
+        ml = Ml(engine=self._resolve_engine(engine))
         ml.decision_tree(criterion_v, splitter, maxd_v,
                       minsam_s_v, minsam_l_v, minweifra_l_v, maxfeat_v,
                       maxleaf_n, minimp_dec, ccp_alp_v, 
@@ -539,8 +549,8 @@ class Headless():
     def bagged_trees(self, criterion_v="squared_error", splitter="best", maxd_v='10',
                       minsam_s_v=2, minsam_l_v=50, minweifra_l_v='0.0', maxfeat_v="sqrt",
                       maxleaf_n='10', minimp_dec='0.0', ccp_alp_v='0.0', 
-                      por_trei=70, num_tests=5,save_model=False, n_estimators=10):
-        ml = Ml()
+                      por_trei=70, num_tests=5,save_model=False, n_estimators=10, engine: str | None = None):
+        ml = Ml(engine=self._resolve_engine(engine))
         ml.bagged_trees(criterion_v, splitter, maxd_v,
                       minsam_s_v, minsam_l_v, minweifra_l_v, maxfeat_v,
                       maxleaf_n, minimp_dec, ccp_alp_v, 
@@ -552,8 +562,8 @@ class Headless():
                        verbose_v=False, warm_start_v=False, momentum_v='0.9', nesterovs_momentum_v=True,
                        early_stopping_v=False, validation_fraction_v='0.1', beta_1_v='0.9',
                        beta_2_v='0.999', n_iter_no_change_v='10', max_fun_v='15000', por_trei=70,
-                       num_tests=5, save_model=False, load_params='None'):
-        ml = Ml()
+                       num_tests=5, save_model=False, load_params='None', engine: str | None = None):
+        ml = Ml(engine=self._resolve_engine(engine))
         ml.neural_network(activation_v, solver_v, alpha_v,
                        batch_size_v, learning_rate_v, learning_rate_init_v,
                        power_t_v, max_iter_v, shuffle_v, tol_v,
@@ -564,47 +574,50 @@ class Headless():
         
     def nearest_neighbors(self, n_neighbors_v=5, algorithm_v='auto', leaf_size_v=30,
                           p_v=2, n_jobs_v='5', por_trei=70, num_teste=5, save_model=False,
-                          load_params='None'):
-        ml = Ml()
+                          load_params='None', engine: str | None = None):
+        ml = Ml(engine=self._resolve_engine(engine))
         ml.nearest_neighbors(n_neighbors_v, algorithm_v, leaf_size_v, p_v, n_jobs_v,
                              por_trei, num_teste, save_model, load_params)
         
     def support_vector_machine(self, kernel_v='rbf', degree_v=3, gamma_v='scale', coef0_v='0.0',
                        tol_v='0.001', c_v='1.0', epsilon_v='0.1', shrinking_v=True,
                        cache_size_v='200', verbose_v=False, maxiter_v=-1, por_trei=70,
-                       num_tests=5, save_model=False, load_params='None'):
-        ml = Ml()
+                       num_tests=5, save_model=False, load_params='None', engine: str | None = None):
+        ml = Ml(engine=self._resolve_engine(engine))
         ml.support_vector(kernel_v, degree_v, gamma_v, coef0_v, tol_v, c_v, epsilon_v,
                           shrinking_v, cache_size_v, verbose_v, maxiter_v, por_trei,
                           num_tests, save_model, load_params)
         
     def gaussian_process(self, alpha_gp='0.0000000001', n_restarts_op=0,
                          normalize_y_gp=False, copy_X_train=False, rand_state_gp='None',
-                         por_trei=70, num_teste=5, save_model=False, load_params='None'):
-        ml = Ml()
+                         por_trei=70, num_teste=5, save_model=False, load_params='None',
+                         engine: str | None = None):
+        ml = Ml(engine=self._resolve_engine(engine))
         ml.gaussian_process(alpha_gp, n_restarts_op, normalize_y_gp, copy_X_train,
                             rand_state_gp, por_trei, num_teste, save_model, load_params)
 
     def generate_custom_test(self, base_model='Decision Trees', triangulation='Arithmetic Average',
                              meta_model='Decision Trees', indicator='Maximum temperature',
-                             num_tests=1, input_window='Yes'):
-        meta = TestsGenerator()
+                             num_tests=1, input_window='Yes', engine: str | None = None):
+        meta = TestsGenerator(engine=self._resolve_engine(engine))
         meta.generate_custom_test(base_model, triangulation, meta_model,
                                   indicator, num_tests, input_window)
         
     def generate_global_test(self, indicator='Maximum temperature', 
-                             num_tests=1, input_window='Yes', print_results=True):
-        meta = TestsGenerator()
+                             num_tests=1, input_window='Yes', print_results=True,
+                             engine: str | None = None):
+        meta = TestsGenerator(engine=self._resolve_engine(engine))
         meta.generate_global_test(indicator, num_tests, input_window, print_results)
 
-    def grid_search_dt(self):
-        hiper = Hiperparam()
+    def grid_search_dt(self, engine: str | None = None):
+        hiper = Hiperparam(engine=self._resolve_engine(engine))
         hiper.grid_search_dt()
 
-    def randomized_search_dt(self):
-        hiper = Hiperparam()
+    def randomized_search_dt(self, engine: str | None = None):
+        hiper = Hiperparam(engine=self._resolve_engine(engine))
         hiper.randomized_search_dt()
 
     def optuna_optimization(self, n_trials, model_name, city, indicator, split, tests, 
-                            save_model=True, gp_kernel_type='RBF'):
-        Ml.optuna_optimization(n_trials, model_name, city, indicator, split, tests, save_model, gp_kernel_type)
+                            save_model=True, gp_kernel_type='RBF', engine: str | None = None):
+        ml = Ml(engine=self._resolve_engine(engine))
+        ml.optuna_optimization(n_trials, model_name, city, indicator, split, tests, save_model, gp_kernel_type)

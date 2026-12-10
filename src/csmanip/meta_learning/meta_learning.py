@@ -5,7 +5,7 @@ from sklearn import tree
 from sklearn.neural_network import MLPRegressor
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.svm import SVR
-from ..data_processing.data_processing import DataProcessing
+from ..data_processing.data_processing import DataProcessing, validate_engine
 from ..training.training import Training
 from ..triangulation.triangulation import Triangulation
 from .view import View
@@ -16,6 +16,9 @@ from ..styles import colors
 
 
 class MetaLearning:
+    def __init__(self, engine: str = "pandas"):
+        self.engine = validate_engine(engine)
+
     def prepare_input(self, indicator, sliding_window):
         if indicator == 1:
             focus_column = 3
@@ -24,7 +27,7 @@ class MetaLearning:
         else: 
             focus_column = 5
 
-        data_processor = DataProcessing()
+        data_processor = DataProcessing(engine=self.engine)
         raw_data = data_processor.load_data_file('Common data')
 
         data_matrix = []
@@ -37,7 +40,7 @@ class MetaLearning:
             ]
             data_matrix.append(processed_row)
 
-        normalizer = Training()
+        normalizer = Training(engine=self.engine)
         normalized_data = normalizer.normalize(data_matrix)  # Normalize each column and each row
 
         if sliding_window == 'Yes':
@@ -175,8 +178,8 @@ class MetaLearning:
         return prepared_predict_matrix, mean_absolute_error, mean_relative_error, error_percentage, mean_r2_score
     
     def triangula(self, metodo, focus):
-        triang = Triangulation()
-        nor = Training()
+        triang = Triangulation(engine=self.engine)
+        nor = Training(engine=self.engine)
         if metodo == 'Inverse Distance Weighted':
             triang.idw(focus)
             matriz_triang = nor.normalize(triang.get_idw()[5])
@@ -218,7 +221,7 @@ class MetaLearning:
         return matriz_final_data, matriz_final_dado, erro_abs, erro_rel
        
     def calculate_error_tri(self, x, y):
-        training = Training()
+        training = Training(engine=self.engine)
         mat1 = training.normalize(x)
         mat2 = training.normalize(y)
         
@@ -263,7 +266,7 @@ class MetaLearning:
         v.data_preview(self, pts, media_ea, media_er, maior_ea, exat_maior, pre_maior, menor_ea, exat_menor, pre_menor, eixo_y_exato, eixo_y_predict, eixo_x)
 
     def get_end(self, cidade):
-        treatment = DataProcessing()
+        treatment = DataProcessing(engine=self.engine)
         return treatment.get_file_path(cidade)
 
     def generate_preview_dt(self):

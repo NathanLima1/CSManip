@@ -36,7 +36,7 @@ def oidw(self, focus):
         index_start = 8
         a = 5
 
-    treatment = DataProcessing()
+    treatment = DataProcessing(engine=getattr(self, "engine", "pandas"))
     raw_data = treatment.load_data_file('Common data')
 
     month_row_counter = 0

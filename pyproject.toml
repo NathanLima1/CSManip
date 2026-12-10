@@ -33,6 +33,11 @@ dependencies = [
     "seaborn"
 ]
 
+[project.optional-dependencies]
+polars = [
+    "polars",
+]
+
 [project.urls]
 "Homepage" = "https://github.com/NathanLima1/Series"
 

@@ -3,12 +3,16 @@ from sklearn.model_selection import RandomizedSearchCV
 from scipy.stats import randint
 from .custom_tree import CustomDecisionTree
 from .training import Training
+from ..data_processing.data_processing import validate_engine
 
 import numpy as np
 
 class Hiperparam:
+    def __init__(self, engine: str = "pandas"):
+        self.engine = validate_engine(engine)
+
     def grid_search_dt(self):
-        pipeline = Training()
+        pipeline = Training(engine=self.engine)
         city = "Target city"
         indicator_code = 3
         split_ratio = 0.7
@@ -57,7 +61,7 @@ class Hiperparam:
         print("Erro absoluto médio:", results[1])
 
     def randomized_search_dt(self):
-        pipeline = Training()
+        pipeline = Training(engine=self.engine)
         city = "Target city"
         indicator_code = 3
         split_ratio = 0.7

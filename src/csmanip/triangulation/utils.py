@@ -1,8 +1,8 @@
 from ..data_processing.data_processing import DataProcessing
 
-def choose_data(focus):
+def choose_data(focus, engine: str = "pandas"):
     print("Entrou utils choose_data")
-    data_process = DataProcessing()
+    data_process = DataProcessing(engine=engine)
     if focus == 1: # Precipitation
         index = 6
         a = 3

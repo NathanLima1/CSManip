@@ -5,14 +5,15 @@ def idw(self, focus):
     """
     idw = Inverse Distance Weightened
     """
-    data_process = DataProcessing()
+    engine = getattr(self, "engine", "pandas")
+    data_process = DataProcessing(engine=engine)
     distance = self.distance
     # idw = inverse distance weightened
     self.idw_x = []
     self.idw_y = []
     self.idw_target_y = []
 
-    index, a, data = choose_data(focus)
+    index, a, data = choose_data(focus, engine=engine)
     
     cont2 = 1
     self.meta_matrix_idw = []

@@ -1,9 +1,11 @@
 from matplotlib.figure import Figure
 import matplotlib.pyplot as plt
 from ..meta_learning.meta_learning import MetaLearning
+from ..data_processing.data_processing import validate_engine
 
 class TestsGenerator:
-    def __init__(self):
+    def __init__(self, engine: str = "pandas"):
+        self.engine = validate_engine(engine)
         self.ml_lv0_p = 'Decision Trees'
         lista_ml0 =  ['None','Decision Trees', 'Bagged Trees', 'Neural network', 'Nearest Neighbors', 'Support Vector', 'Gaussian Process']
         self.ml_tr0_p = 'Arithmetic Average'
@@ -41,7 +43,7 @@ class TestsGenerator:
             focus = 3
 
         # Perform meta-learning
-        meta = MetaLearning()
+        meta = MetaLearning(engine=self.engine)
         meta_ea, meta_er, meta_percent_error, meta_r2, x_meta, y_meta, y_target, \
         base_ea, base_er, base_percent, base_r2, tria_ea, tria_er = \
             meta.customized_meta_learning(focus, base_model, triangulation, meta_model, 0, 0, num_tests, input_window)
@@ -81,7 +83,7 @@ class TestsGenerator:
         """
         Versão sem Tkinter da função generate_global_test
         """
-        meta_learner = MetaLearning()
+        meta_learner = MetaLearning(engine=self.engine)
         # Executa o algoritmo de meta-aprendizado
         all_models, model_ranking = meta_learner.combine_meta_learning(
             indicator, 0, 0, num_tests, window_type

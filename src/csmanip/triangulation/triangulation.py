@@ -9,14 +9,15 @@ from .optimal_norm_ratio import onr
 from .inverse_dist_weightened import idw
 from .optimized_idw import  oidw
 from .utils import choose_data
-from ..data_processing.data_processing import DataProcessing
+from ..data_processing.data_processing import DataProcessing, validate_engine
 from ..training.training import Training
 import numpy as np
 
 class Triangulation:
-    def __init__(self):
+    def __init__(self, engine: str = "pandas"):
+        self.engine = validate_engine(engine)
         self.coordinates  = []
-        processed_data = DataProcessing()
+        processed_data = DataProcessing(engine=self.engine)
         local = processed_data.get_location_coordinates()
         file = open(local)
         aux = []
@@ -81,13 +82,13 @@ class Triangulation:
         """
         aa = Averaging Arithmetic que virou avg
         """
-        data_process = DataProcessing()
+        data_process = DataProcessing(engine=self.engine)
 
         self.avg_x = []
         self.avg_y = []
         self.avg_target_y = []
 
-        index, a, data = choose_data(focus)
+        index, a, data = choose_data(focus, engine=self.engine)
 
         cont = 1
         self.meta_matrix_avg = []
@@ -144,7 +145,7 @@ class Triangulation:
         return self.rw_x, self.rw_y, self.rw_avg_y, self.rw_abs_error, self.rw_rel_error, self.meta_matrix_rw
 
     def generate_monthly_avg(self, foco, cidade):
-        treatment = DataProcessing()
+        treatment = DataProcessing(engine=self.engine)
         
         monthly_avg = list()
         self.index_end = list()
@@ -222,8 +223,8 @@ class Triangulation:
         return monthly_avg
     
     def generate_correlation_coefficients(self, focus):
-        treatment = DataProcessing()
-        normalization = Training()
+        treatment = DataProcessing(engine=self.engine)
+        normalization = Training(engine=self.engine)
 
         if focus == 1:
             index = 3  # Precipitation at target station
@@ -302,7 +303,7 @@ class Triangulation:
 
 
     def calculate_errors(self, real, approx):
-        t = Training()
+        t = Training(engine=self.engine)
         '''
         exact = t.normalize(real)
         approximate = t.normalize(approx)

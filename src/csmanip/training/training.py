@@ -5,9 +5,11 @@ from .decision_tree_tr import decision_tree_tr
 from .bagging_tree_tr import bagging_trees_tr
 from .gaussian_process_tr import gaussian_process_regression
 from math import floor
-from ..data_processing.data_processing import DataProcessing
+from ..data_processing.data_processing import DataProcessing, validate_engine
 
 class Training:
+    def __init__(self, engine: str = "pandas"):
+        self.engine = validate_engine(engine)
     def decision_tree(
         self, city: str, indicator_code: int, split_ratio: float, criterion: str, splitter: str,
         max_depth: int, min_samples_leaf: int, max_features, max_leaf_nodes: int,
@@ -77,21 +79,20 @@ class Training:
         Returns:
             tuple: Training and validation matrices and results.
         """
-        normalizer = DataProcessing()
+        normalizer = DataProcessing(engine=self.engine)
 
         matrix = []
         aux_data = []
         results = []
 
-        with open(file_path, 'r') as file:
-            for line in file:
-                row = []
-                line = line.strip().replace("'", '').replace(" ", '').split(',')
-                row.append(int(line[2]))  # Day
-                row.append(int(line[1]))  # Month
-                row.append(int(line[0]))  # Year
-                row.append(float(line[indicator]))  # Selected indicator by user
-                aux_data.append(row)
+        for line in normalizer.load_clean_file(file_path):
+            row = [
+                int(line[2]),  # Day
+                int(line[1]),  # Month
+                int(line[0]),  # Year
+                float(line[indicator]),  # Selected indicator by user
+            ]
+            aux_data.append(row)
 
         normalized_data = normalizer.normalize_data(aux_data)
 
@@ -143,7 +144,7 @@ class Training:
 
         focus_column = self._get_focus_column(city, indicator)
 
-        t = DataProcessing()
+        t = DataProcessing(engine=self.engine)
         data = t.load_data_file('Common data')
 
         for row in data:
@@ -198,18 +199,18 @@ class Training:
         """
         matrix = []
         results = []
+        dp = DataProcessing(engine=self.engine)
 
-        with open(file_path, 'r') as file:
-            for line in file:
-                row = []
-                line = line.strip().replace("'", '').replace(" ", '').split(',')
-                row.append(int(line[2]))  # Day
-                row.append(int(line[1]))  # Month
-                row.append(int(line[0]))  # Year
-                for indicator in indicators:
-                    row.append(float(line[indicator]))
-                results.append(float(line[focus]))
-                matrix.append(row)
+        for line in dp.load_clean_file(file_path):
+            row = [
+                int(line[2]),  # Day
+                int(line[1]),  # Month
+                int(line[0]),  # Year
+            ]
+            for indicator in indicators:
+                row.append(float(line[indicator]))
+            results.append(float(line[focus]))
+            matrix.append(row)
 
         split_index = floor(len(matrix) * (division / 100))
         train_matrix = []

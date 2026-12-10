@@ -30,7 +30,7 @@ def rw(self, focus):
             ]
             monthly_matrix.append(temp)
 
-        treatment = DataProcessing()
+        treatment = DataProcessing(engine=getattr(self, "engine", "pandas"))
         data = treatment.load_data_file('Common data')
 
         current_index = 0
